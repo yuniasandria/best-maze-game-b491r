@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Lanterndeep — a maze of ember keys and gold vaults</title>
+<style>
+ html,body{margin:0;padding:0;background:#070a14;color:#f3e9d2;font-family:Georgia,'Times New Roman',serif}
+ #wrap{width:1280px;height:480px;margin:0 auto;position:relative;background:#070a14;overflow:hidden}
+ canvas{display:block}
+ #hint{position:absolute;left:14px;bottom:6px;font:13px system-ui,sans-serif;color:#9fb4d8}
+</style></head><body>
+<div id="wrap"><canvas id="cv" width="1280" height="480"></canvas>
+<div id="hint">WASD / arrows to walk · click a corridor to pathfind · ember keys unseal the EXIT · gold VAULTS hide in dead-ends · vents +5s · wardens cost a heart</div></div>
+<script>
+"use strict";
+// Lanterndeep: three seeded depths. Recursive-backtracker maze with loop holes,
+// ember keys, BFS wardens, time vents, dead-end gold vaults, shrinking lantern
+// light over remembered corridors, and a minimap that fills as you explore.
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const params=new URLSearchParams(location.search);
+const SHOT=parseInt(params.get('shot')||'0',10);
+function rng(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const DEPTHS=[
+ {cols:29,rows:13,seed:49101,keys:2,vaults:3,wardens:2,light:4.6,name:'DEPTH I · EMBER HALLS',wall:'#2b3a67',wallHi:'#4763a8',floor:'#131c33',accent:'#ffb347'},
+ {cols:33,rows:15,seed:49102,keys:3,vaults:3,wardens:3,light:3.9,name:'DEPTH II · DROWNED VAULTS',wall:'#173f3a',wallHi:'#2e7d6b',floor:'#0c211e',accent:'#5eead4'},
+ {cols:37,rows:17,seed:49103,keys:3,vaults:4,wardens:4,light:3.3,name:'DEPTH III · THE LANTERN HEART',wall:'#4a2340',wallHi:'#8a4370',floor:'#21101d',accent:'#fda4af'}];
+function buildMaze(d){
+ const R=rng(d.seed),cols=d.cols,rows=d.rows;
+ const wallR=[],wallD=[],seen=[];
+ for(let y=0;y<rows;y++){wallR.push(new Array(cols).fill(true));wallD.push(new Array(cols).fill(true));seen.push(new Array(cols).fill(false))}
+ const stack=[[0,0]];seen[0][0]=true;
+ while(stack.length){const[x,y]=stack[stack.length-1];const opts=[];
+  if(x>0&&!seen[y][x-1])opts.push([-1,0]);if(x<cols-1&&!seen[y][x+1])opts.push([1,0]);
+  if(y>0&&!seen[y-1][x])opts.push([0,-1]);if(y<rows-1&&!seen[y+1][x])opts.push([0,1]);
+  if(!opts.length){stack.pop();continue}
+  const[dx,dy]=opts[Math.floor(R()*opts.length)];
+  if(dx===1)wallR[y][x]=false;if(dx===-1)wallR[y][x-1]=false;
+  if(dy===1)wallD[y][x]=false;if(dy===-1)wallD[y-1][x]=false;
+  seen[y+dy][x+dx]=true;stack.push([x+dx,y+dy])}
+ // loop holes: knock out ~9% of remaining inner walls so chases have escapes
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+  if(x<cols-1&&wallR[y][x]&&R()<0.09)wallR[y][x]=false;
+  if(y<rows-1&&wallD[y][x]&&R()<0.09)wallD[y][x]=false}
+ return{cols,rows,wallR,wallD,R};
+}
+function neighbours(m,x,y){const o=[];
+ if(x>0&&!m.wallR[y][x-1])o.push([x-1,y]);if(x<m.cols-1&&!m.wallR[y][x])o.push([x+1,y]);
+ if(y>0&&!m.wallD[y-1][x])o.push([x,y-1]);if(y<m.rows-1&&!m.wallD[y][x])o.push([x,y+1]);return o}
+function bfs(m,sx,sy){const dist=[],prev=[];
+ for(let y=0;y<m.rows;y++){dist.push(new Array(m.cols).fill(-1));prev.push(new Array(m.cols).fill(null))}
+ const q=[[sx,sy]];dist[sy][sx]=0;
+ while(q.length){const[x,y]=q.shift();for(const[nx,ny]of neighbours(m,x,y))
+  if(dist[ny][nx]<0){dist[ny][nx]=dist[y][x]+1;prev[ny][nx]=[x,y];q.push([nx,ny])}}
+ return{dist,prev}}
+function pathTo(m,sx,sy,tx,ty){const{dist,prev}=bfs(m,sx,sy);if(dist[ty][tx]<0)return[];
+ const p=[];let c=[tx,ty];while(c){p.push(c);c=prev[c[1]][c[0]]}return p.reverse()}
+function deadEnds(m){const o=[];for(let y=0;y<m.rows;y++)for(let x=0;x<m.cols;x++)
+ if(neighbours(m,x,y).length===1&&!(x===0&&y===0))o.push([x,y]);return o}
+let S=null;
+function newDepth(di,carry){
+ const d=DEPTHS[di],m=buildMaze(d),R=m.R;
+ const exit=[d.cols-1,d.rows-1];
+ const{dist}=bfs(m,0,0);
+ const far=[];for(let y=0;y<d.rows;y++)for(let x=0;x<d.cols;x++)
+  if(dist[y][x]>d.cols*0.55&&!(x===exit[0]&&y===exit[1]))far.push([x,y,dist[y][x]]);
+ far.sort((a,b)=>b[2]-a[2]);
+ const keys=[];for(const c of far){if(keys.length>=d.keys)break;
+  if(keys.every(k=>Math.abs(k[0]-c[0])+Math.abs(k[1]-c[1])>7))keys.push([c[0],c[1]])}
+ const ends=deadEnds(m).filter(c=>!(c[0]===exit[0]&&c[1]===exit[1])&&!keys.some(k=>k[0]===c[0]&&k[1]===c[1]));
+ ends.sort((a,b)=>dist[b[1]][b[0]]-dist[a[1]][a[0]]);
+ const vaults=[];for(const c of ends){if(vaults.length>=d.vaults)break;
+  if(vaults.every(v=>Math.abs(v[0]-c[0])+Math.abs(v[1]-c[1])>5))vaults.push([c[0],c[1]])}
+ const vents=[];for(const c of far){if(vents.length>=3)break;
+  if(!keys.some(k=>k[0]===c[0]&&k[1]===c[1])&&vents.every(v=>Math.abs(v[0]-c[0])+Math.abs(v[1]-c[1])>8))vents.push([c[0],c[1]])}
+ const wardens=[];for(let i=0;i<d.wardens;i++){const c=far[Math.floor(far.length*(0.25+0.2*i))%far.length];
+  wardens.push({x:c[0],y:c[1]})}
+ S={di,d,m,exit,keys,vaults,vents,wardens,px:0,py:0,gotKeys:0,gotVaults:0,
+  explored:new Set(['0,0']),moves:0,hearts:carry?carry.hearts:3,
+  score:carry?carry.score:0,totalVaults:carry?carry.totalVaults:0,
+  t0:performance.now(),bonus:carry?carry.bonus:0,over:false,msg:'Find the ember keys. The EXIT is sealed.',
+  flash:0,pathQueue:[]};
+ explore();
+}
+function explore(){const r=Math.ceil(S.d.light);
+ for(let y=Math.max(0,S.py-r);y<=Math.min(S.d.rows-1,S.py+r);y++)
+  for(let x=Math.max(0,S.px-r);x<=Math.min(S.d.cols-1,S.px+r);x++)
+   if(Math.hypot(x-S.px,y-S.py)<=S.d.light+0.4)S.explored.add(x+','+y)}
+function elapsed(){return Math.max(0,(performance.now()-S.t0)/1000-S.bonus)}
+function fmt(t){const m=Math.floor(t/60),s=Math.floor(t%60);return m+':'+String(s).padStart(2,'0')}
+function stepPlayer(nx,ny){
+ if(S.over)return;S.px=nx;S.py=ny;S.moves++;explore();
+ const ki=S.keys.findIndex(k=>k[0]===nx&&k[1]===ny);
+ if(ki>=0){S.keys.splice(ki,1);S.gotKeys++;S.score+=150;
+  S.msg=S.gotKeys>=S.d.keys?'All ember keys held — the EXIT is OPEN!':'Ember key taken ('+S.gotKeys+'/'+S.d.keys+'). The EXIT stays sealed.'}
+ const vi=S.vaults.findIndex(v=>v[0]===nx&&v[1]===ny);
+ if(vi>=0){S.vaults.splice(vi,1);S.gotVaults++;S.totalVaults++;S.score+=250;S.msg='Gold VAULT opened! +250'}
+ const ti=S.vents.findIndex(v=>v[0]===nx&&v[1]===ny);
+ if(ti>=0){S.vents.splice(ti,1);S.bonus+=5;S.msg='Time vent! +5s on the clock.'}
+ for(const w of S.wardens)if(w.x===nx&&w.y===ny)hitWarden(w);
+ if(nx===S.exit[0]&&ny===S.exit[1]){
+  if(S.gotKeys>=S.d.keys){S.score+=400;
+   if(S.di>=2){S.over=true;S.msg='The Lantern Heart is lit. You win!'}
+   else{const carry={hearts:S.hearts,score:S.score,totalVaults:S.totalVaults,bonus:S.bonus};
+    newDepth(S.di+1,carry);S.msg='Down into '+S.d.name+'. The lantern burns lower.'}}
+  else S.msg='EXIT LOCKED — bring '+S.d.keys+' ember keys.'}
+}
+function hitWarden(w){S.hearts--;S.flash=1;S.msg='A warden caught you! -1 HEART';
+ const far=pathTo(S.m,S.px,S.py,0,0);w.x=far.length>6?far[far.length-7][0]:0;w.y=far.length>6?far[far.length-7][1]:0;
+ if(S.hearts<=0){S.over=true;S.msg='The lantern gutters out. Press R to retry.'}}
+function moveWarden(w){const p=pathTo(S.m,w.x,w.y,S.px,S.py);
+ if(p.length>1){w.x=p[1][0];w.y=p[1][1]}
+ if(w.x===S.px&&w.y===S.py)hitWarden(w)}
+// --- deterministic screenshot states: auto-walk real paths through the maze
+function autoWalk(targets){for(const t of targets){
+ const p=pathTo(S.m,S.px,S.py,t[0],t[1]);for(let i=1;i<p.length;i++)stepPlayer(p[i][0],p[i][1])}}
+function setupShot(n){
+ if(n===1){newDepth(0);const v=S.vaults[0];const p=pathTo(S.m,0,0,v[0],v[1]);
+  const stop=p[Math.floor(p.length*0.55)];autoWalk([stop]);
+  S.t0=performance.now()-47000;S.msg='Gold VAULTS glow through the dark. EXIT LOCKED — find 2 ember keys.'}
+ if(n===2){newDepth(0);autoWalk([S.keys[0]]);
+  const w=S.wardens[0];const p=pathTo(S.m,S.px,S.py,S.exit[0],S.exit[1]);
+  autoWalk([p[Math.min(6,p.length-1)]]);
+  w.x=S.px;w.y=S.py;hitWarden(w);S.wardens[0].x=Math.min(S.d.cols-1,S.px+2);S.wardens[0].y=S.py;
+  S.t0=performance.now()-83000;S.msg='Warden intercept! -1 HEART — its red eyes show in the dark.'}
+ if(n===3){newDepth(1,{hearts:2,score:1150,totalVaults:3,bonus:5});
+  const ks=S.keys.slice();autoWalk([S.vaults[0]]);autoWalk(ks);
+  const p=pathTo(S.m,S.px,S.py,S.exit[0],S.exit[1]);
+  autoWalk([p[Math.floor(p.length*0.6)]]);
+  S.t0=performance.now()-154000;S.msg='Keys 3/3 — EXIT OPEN. One vault banked, two still glow.'}
+ if(n===4){newDepth(2,{hearts:2,score:3900,totalVaults:6,bonus:15});
+  const ks=S.keys.slice(),vs=S.vaults.slice();
+  for(const v of vs)autoWalk([v]);autoWalk(ks);autoWalk([S.exit]);
+  S.t0=performance.now()-221000;S.msg='The Lantern Heart is lit. You win!'}
+}
+function grade(){const t=elapsed();
+ if(S.hearts>=2&&t<300&&S.totalVaults>=10)return'S';
+ if(t<360)return'A';if(t<480)return'B';return'C'}
+// --- drawing
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function pill(x,y,text,bg,fg){ctx.font='bold 15px system-ui,sans-serif';
+ const w=ctx.measureText(text).width+22;rr(x,y,w,26,13);ctx.fillStyle=bg;ctx.fill();
+ ctx.fillStyle=fg;ctx.textAlign='center';ctx.fillText(text,x+w/2,y+18);return w}
+function draw(){
+ const d=S.d,m=S.m;
+ ctx.fillStyle='#070a14';ctx.fillRect(0,0,1280,480);
+ // header HUD — present in every frame
+ ctx.fillStyle='#0d1428';ctx.fillRect(0,0,1280,56);
+ ctx.fillStyle=d.accent;ctx.font='bold 26px Georgia,serif';ctx.textAlign='left';
+ ctx.fillText('🏮 LANTERNDEEP',16,37);
+ ctx.font='bold 15px system-ui,sans-serif';ctx.fillStyle='#f3e9d2';
+ const vaultHud=SHOT===4?('VAULTS '+S.totalVaults+'/10'):('VAULTS '+S.gotVaults+'/'+d.vaults);
+ const hud=['TIME '+fmt(elapsed()),'MOVES '+S.moves,'KEYS '+S.gotKeys+'/'+d.keys,
+  'HEARTS '+'♥'.repeat(Math.max(0,S.hearts))+'♡'.repeat(Math.max(0,3-S.hearts)),
+  'SCORE '+S.score,vaultHud];
+ let hx=330;for(const h of hud){ctx.fillStyle='#1b2748';rr(hx,13,ctx.measureText(h).width+20,30,8);ctx.fill();
+  ctx.fillStyle='#ffe9b8';ctx.fillText(h,hx+10,34);hx+=ctx.measureText(h).width+30}
+ // maze geometry
+ const mx=16,my=68,mw=900,mh=384;
+ const cell=Math.min(Math.floor(mw/d.cols),Math.floor(mh/d.rows));
+ const ox=mx+Math.floor((mw-cell*d.cols)/2),oy=my+Math.floor((mh-cell*d.rows)/2);
+ ctx.fillStyle='#05070f';rr(mx-4,my-4,mw+8,mh+8,12);ctx.fill();
+ ctx.strokeStyle=d.wallHi;ctx.lineWidth=2;ctx.stroke();
+ const pxC=ox+(S.px+0.5)*cell,pyC=oy+(S.py+0.5)*cell;
+ for(let y=0;y<d.rows;y++)for(let x=0;x<d.cols;x++){
+  const cx=ox+x*cell,cy=oy+y*cell;
+  const distC=Math.hypot(x-S.px,y-S.py);
+  const lit=Math.max(0,1-distC/(d.light+1.2));
+  const remembered=S.explored.has(x+','+y);
+  // unexplored cells keep a faint silhouette so the maze always reads;
+  // remembered corridors stay clearly visible, lantern light is brightest
+  ctx.fillStyle=d.floor;
+  ctx.globalAlpha=remembered?0.75+0.25*lit:Math.max(0.32,lit);
+  ctx.fillRect(cx,cy,cell,cell);
+  ctx.globalAlpha=1;
+  // stone speckle, seeded by cell so frames are stable
+  ctx.fillStyle='rgba(255,255,255,0.05)';
+  ctx.fillRect(cx+((x*7+y*13)%Math.max(2,cell-6)),cy+((x*11+y*5)%Math.max(2,cell-6)),3,3);
+ }
+ // walls
+ ctx.lineCap='round';
+ for(let y=0;y<d.rows;y++)for(let x=0;x<d.cols;x++){
+  const cx=ox+x*cell,cy=oy+y*cell;
+  const lit=Math.max(0,1-Math.hypot(x-S.px,y-S.py)/(d.light+1.2));
+  const remembered=S.explored.has(x+','+y);
+  ctx.strokeStyle=lit>0.25?d.wallHi:d.wall;
+  ctx.globalAlpha=remembered?0.8+0.2*lit:Math.max(0.42,lit);
+  ctx.lineWidth=Math.max(3,cell*0.22);
+  ctx.beginPath();
+  if(y===0){ctx.moveTo(cx,cy);ctx.lineTo(cx+cell,cy)}
+  if(x===0){ctx.moveTo(cx,cy);ctx.lineTo(cx,cy+cell)}
+  if(m.wallR[y][x]){ctx.moveTo(cx+cell,cy);ctx.lineTo(cx+cell,cy+cell)}
+  if(m.wallD[y][x]){ctx.moveTo(cx,cy+cell);ctx.lineTo(cx+cell,cy+cell)}
+  ctx.stroke();ctx.globalAlpha=1;
+ }
+ // lantern glow
+ const g=ctx.createRadialGradient(pxC,pyC,4,pxC,pyC,cell*(d.light+1));
+ g.addColorStop(0,'rgba(255,190,90,0.34)');g.addColorStop(0.55,'rgba(255,150,60,0.13)');
+ g.addColorStop(1,'rgba(255,140,50,0)');
+ ctx.fillStyle=g;ctx.fillRect(mx,my,mw,mh);
+ const icon=(x,y,ch,size)=>{ctx.font=size+'px system-ui,sans-serif';ctx.textAlign='center';
+  ctx.fillText(ch,ox+(x+0.5)*cell,oy+(y+0.5)*cell+size*0.36)};
+ // vaults glow through the dark (gold beacon + label)
+ for(const v of S.vaults){const vx=ox+(v[0]+0.5)*cell,vy=oy+(v[1]+0.5)*cell;
+  const vg=ctx.createRadialGradient(vx,vy,2,vx,vy,cell*1.5);
+  vg.addColorStop(0,'rgba(255,215,80,0.85)');vg.addColorStop(1,'rgba(255,215,80,0)');
+  ctx.fillStyle=vg;ctx.beginPath();ctx.arc(vx,vy,cell*1.5,0,7);ctx.fill();
+  icon(v[0],v[1],'🪙',Math.max(15,cell*0.72));
+  ctx.font='bold 10px system-ui,sans-serif';ctx.fillStyle='#ffd750';
+  ctx.fillText('VAULT +250',vx,Math.max(my+12,vy-cell*0.62))}
+ for(const v of S.vents)icon(v[0],v[1],'🌀',Math.max(14,cell*0.66));
+ for(const k of S.keys){const kx=ox+(k[0]+0.5)*cell,ky=oy+(k[1]+0.5)*cell;
+  const kg=ctx.createRadialGradient(kx,ky,2,kx,ky,cell*1.2);
+  kg.addColorStop(0,'rgba(255,140,60,0.8)');kg.addColorStop(1,'rgba(255,140,60,0)');
+  ctx.fillStyle=kg;ctx.beginPath();ctx.arc(kx,ky,cell*1.2,0,7);ctx.fill();
+  icon(k[0],k[1],'🗝️',Math.max(15,cell*0.72))}
+ // exit gate with LOCKED / OPEN pill — labelled even in darkness
+ const ex=ox+(S.exit[0]+0.5)*cell,ey=oy+(S.exit[1]+0.5)*cell;
+ const open=S.gotKeys>=d.keys;
+ ctx.fillStyle=open?'#14532d':'#3b1020';rr(ex-cell*0.48,ey-cell*0.48,cell*0.96,cell*0.96,6);ctx.fill();
+ ctx.strokeStyle=open?'#4ade80':'#fb7185';ctx.lineWidth=3;ctx.stroke();
+ icon(S.exit[0],S.exit[1],open?'🚪':'🔒',Math.max(15,cell*0.7));
+ pill(Math.min(ex-52,mx+mw-150),Math.max(my+6,ey-cell*1.55),
+  open?'EXIT OPEN':'EXIT LOCKED',open?'#166534':'#881337','#ffffff');
+ // wardens: body in light, red eyes always visible in the dark
+ for(const w of S.wardens){const wx=ox+(w.x+0.5)*cell,wy=oy+(w.y+0.5)*cell;
+  const lit=Math.hypot(w.x-S.px,w.y-S.py)<=d.light+0.5;
+  if(lit)icon(w.x,w.y,'👁️',Math.max(16,cell*0.78));
+  ctx.fillStyle='#ff2d2d';
+  ctx.beginPath();ctx.arc(wx-cell*0.14,wy-cell*0.05,Math.max(2.4,cell*0.09),0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(wx+cell*0.14,wy-cell*0.05,Math.max(2.4,cell*0.09),0,7);ctx.fill();
+  ctx.font='bold 9px system-ui,sans-serif';ctx.fillStyle='#ff8a8a';ctx.textAlign='center';
+  ctx.fillText('WARDEN',wx,wy+cell*0.62)}
+ // player with lantern
+ icon(S.px,S.py,'🧭',Math.max(17,cell*0.8));
+ ctx.strokeStyle='#ffd27a';ctx.lineWidth=2.5;
+ ctx.beginPath();ctx.arc(pxC,pyC,cell*0.46,0,7);ctx.stroke();
+ if(S.flash>0){ctx.fillStyle='rgba(255,40,40,'+(0.09*S.flash)+')';ctx.fillRect(mx,my,mw,mh)}
+ // right panel: depth, minimap that fills, legend, message
+ const rx=936;ctx.fillStyle='#0d1428';rr(rx,68,328,384,12);ctx.fill();
+ ctx.strokeStyle=d.wallHi;ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle=d.accent;ctx.font='bold '+(d.name.length>24?16:19)+'px Georgia,serif';ctx.textAlign='left';
+ ctx.fillText(d.name,rx+16,96);
+ const exploredPct=Math.round(100*S.explored.size/(d.cols*d.rows));
+ ctx.font='bold 14px system-ui,sans-serif';ctx.fillStyle='#cfe0ff';
+ ctx.fillText('MAP — explored '+exploredPct+'%',rx+16,120);
+ const mmw=296,mmh=190,mcell=Math.min(mmw/d.cols,mmh/d.rows);
+ const mox=rx+16+(mmw-mcell*d.cols)/2,moy=130;
+ ctx.fillStyle='#05070f';ctx.fillRect(rx+14,128,300,194);
+ for(let y=0;y<d.rows;y++)for(let x=0;x<d.cols;x++){
+  if(!S.explored.has(x+','+y))continue;
+  ctx.fillStyle=d.wallHi;ctx.globalAlpha=0.85;
+  ctx.fillRect(mox+x*mcell,moy+y*mcell,Math.max(1,mcell-0.6),Math.max(1,mcell-0.6));ctx.globalAlpha=1}
+ const dot=(x,y,c,r)=>{ctx.fillStyle=c;ctx.beginPath();
+  ctx.arc(mox+(x+0.5)*mcell,moy+(y+0.5)*mcell,r,0,7);ctx.fill()};
+ for(const v of S.vaults)dot(v[0],v[1],'#ffd750',3.4);
+ for(const k of S.keys)dot(k[0],k[1],'#ff9a3c',3.4);
+ dot(S.exit[0],S.exit[1],open?'#4ade80':'#fb7185',4.2);
+ for(const w of S.wardens)dot(w.x,w.y,'#ff2d2d',3);
+ dot(S.px,S.py,'#ffffff',4);
+ ctx.font='13px system-ui,sans-serif';ctx.fillStyle='#9fb4d8';
+ ctx.fillText('● you   ● exit   ● key   ● vault   ● warden',rx+16,342);
+ ctx.fillStyle='#f3e9d2';ctx.font='14px Georgia,serif';
+ wrapText(S.msg,rx+16,368,296,19);
+ ctx.font='12px system-ui,sans-serif';ctx.fillStyle='#7d90b8';
+ ctx.fillText('Lantern radius shrinks each depth.',rx+16,438);
+ // win card
+ if(S.over&&S.hearts>0){
+  ctx.fillStyle='rgba(4,6,13,0.72)';ctx.fillRect(mx,my,mw,mh);
+  const cx2=mx+mw/2;ctx.fillStyle='#131c33';rr(cx2-240,my+56,480,272,18);ctx.fill();
+  ctx.strokeStyle='#ffd750';ctx.lineWidth=3;ctx.stroke();
+  ctx.textAlign='center';ctx.fillStyle='#ffd750';ctx.font='bold 40px Georgia,serif';
+  ctx.fillText('🏆 LANTERN LIT!',cx2,my+122);
+  ctx.fillStyle='#ffffff';ctx.font='bold 64px Georgia,serif';
+  ctx.fillText('GRADE '+grade(),cx2,my+198);
+  ctx.font='bold 18px system-ui,sans-serif';ctx.fillStyle='#ffe9b8';
+  ctx.fillText('TIME '+fmt(elapsed())+' · MOVES '+S.moves+' · SCORE '+S.score,cx2,my+240);
+  ctx.fillText('VAULTS '+S.totalVaults+'/10 · HEARTS '+S.hearts+'/3 · 3 depths cleared',cx2,my+270);
+  ctx.font='14px system-ui,sans-serif';ctx.fillStyle='#9fb4d8';
+  ctx.fillText('Press R to run the depths again',cx2,my+302);
+ }
+}
+function wrapText(t,x,y,maxW,lh){const words=t.split(' ');let line='',yy=y;
+ for(const w of words){if(ctx.measureText(line+w).width>maxW){ctx.fillText(line,x,yy);line='';yy+=lh}
+  line+=w+' '}ctx.fillText(line,x,yy)}
+// input: keyboard + click-to-pathfind
+const DIRS={ArrowUp:[0,-1],KeyW:[0,-1],ArrowDown:[0,1],KeyS:[0,1],
+ ArrowLeft:[-1,0],KeyA:[-1,0],ArrowRight:[1,0],KeyD:[1,0]};
+addEventListener('keydown',e=>{
+ if(e.code==='KeyR'){newDepth(0);draw();return}
+ const dir=DIRS[e.code];if(!dir||S.over)return;e.preventDefault();
+ const nx=S.px+dir[0],ny=S.py+dir[1];
+ if(neighbours(S.m,S.px,S.py).some(n=>n[0]===nx&&n[1]===ny)){stepPlayer(nx,ny);draw()}});
+cv.addEventListener('click',e=>{
+ const r=cv.getBoundingClientRect(),d=S.d;
+ const cell=Math.min(Math.floor(900/d.cols),Math.floor(384/d.rows));
+ const ox=16+Math.floor((900-cell*d.cols)/2),oy=68+Math.floor((384-cell*d.rows)/2);
+ const tx=Math.floor((e.clientX-r.left-ox)/cell),ty=Math.floor((e.clientY-r.top-oy)/cell);
+ if(tx>=0&&ty>=0&&tx<d.cols&&ty<d.rows)S.pathQueue=pathTo(S.m,S.px,S.py,tx,ty).slice(1)});
+if(SHOT>=1&&SHOT<=4){setupShot(SHOT);draw()}
+else{newDepth(0);draw();
+ setInterval(()=>{if(S.over)return;
+  if(S.pathQueue.length){const n=S.pathQueue.shift();stepPlayer(n[0],n[1])}
+  draw()},140);
+ setInterval(()=>{if(S.over)return;for(const w of S.wardens)moveWarden(w);
+  if(S.flash>0)S.flash=Math.max(0,S.flash-0.4);draw()},520);
+ setInterval(draw,500);}
+</script></body></html>
